@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import Request
+from fastapi import HTTPException, Request
+from open_webui.utils.machines import machine_id_of
 from open_webui.internal.db import get_async_db
 from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chat, ChatForm, Chats
@@ -20,6 +21,8 @@ from open_webui.tasks import has_active_tasks
 from open_webui.utils.auth import VERIFIED_USER_ROLES
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.misc import get_message_list
+from open_webui.utils.tool_calling import strip_tool_approval_prompt
+from open_webui.utils.tool_search import strip_deferred_tools_manifest
 from sqlalchemy import select
 from starlette.datastructures import Headers
 
@@ -97,8 +100,6 @@ async def create_timer(
     model_id = metadata.get('model_id') or (metadata.get('model') or {}).get('id')
     if not model_id:
         return 'Error: model context is required.'
-    if metadata.get('direct'):
-        return 'Error: timers are unavailable for direct connections.'
 
     chat_id = str(uuid4())
     user_message_id = str(uuid4())
@@ -108,9 +109,9 @@ async def create_timer(
         'session_id': metadata.get('session_id'),
         'tool_ids': copy.deepcopy(metadata.get('tool_ids') or []),
         'skill_ids': copy.deepcopy(metadata.get('skill_ids') or []),
-        'system_prompt': metadata.get('system_prompt'),
+        'chat_context': copy.deepcopy(metadata.get('chat_context') or {}),
         'filter_ids': copy.deepcopy(metadata.get('filter_ids') or []),
-        'terminal_id': metadata.get('terminal_id'),
+        'machine_id': metadata.get('machine_id'),
         'features': copy.deepcopy(metadata.get('features') or {}),
         'files': copy.deepcopy(metadata.get('files') or []),
         'variables': copy.deepcopy(metadata.get('variables') or {}),
@@ -307,9 +308,7 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
                     await db.commit()
                     return
 
-                parent_chat = copy.deepcopy(parent.chat or {})
-                history = parent_chat.setdefault('history', {})
-                messages = history.setdefault('messages', {})
+                messages = await ChatMessages.get_messages_map_by_chat_id(parent_chat_id, db=db) or {}
                 done_assistants = [
                     message
                     for message in messages.values()
@@ -349,8 +348,12 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
                     if user_message_id not in children:
                         children.append(user_message_id)
 
-                parent.chat = parent_chat
-                history['currentId'] = assistant_message_id
+                for message_id in (parent_id, user_message_id, assistant_message_id):
+                    if message_id in messages:
+                        await ChatMessages.upsert_message(
+                            message_id, parent_chat_id, timer.user_id, messages[message_id], db=db
+                        )
+                parent.current_message_id = assistant_message_id
                 parent.updated_at = int(time.time())
                 timer_row = await db.get(Chat, timer_id)
                 if timer_row:
@@ -361,8 +364,6 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
                     }
                     timer_row.updated_at = int(time.time())
                 await db.commit()
-            await ChatMessages.upsert_message(user_message_id, parent_chat_id, timer.user_id, user_message)
-            await ChatMessages.upsert_message(assistant_message_id, parent_chat_id, timer.user_id, assistant_message)
 
         await sio.emit(
             'events',
@@ -373,10 +374,20 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
             },
             room=f'user:{timer.user_id}',
         )
+        chat_context = copy.deepcopy(run.get('chat_context') or {})
+        # Timers saved before chat_context was introduced only have the assembled prompt.
+        if run.get('chat_context') is None and run.get('system_prompt'):
+            chat_context['messages'] = [
+                {
+                    'role': 'system',
+                    'content': strip_tool_approval_prompt(strip_deferred_tools_manifest(run['system_prompt'])),
+                }
+            ]
         form_data = {
             'model': model_id,
+            'params': chat_context.get('params') or {},
             'messages': [
-                *([{'role': 'system', 'content': run.get('system_prompt')}] if run.get('system_prompt') else []),
+                *chat_context.get('messages', []),
                 *message_list,
                 {'role': 'user', 'content': prompt},
             ],
@@ -393,9 +404,10 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
             'features': run.get('features') or {},
             'files': run.get('files') or [],
             'variables': run.get('variables') or {},
+            'chat_variables': chat_context.get('chat_variables'),
         }
-        if run.get('terminal_id'):
-            form_data['terminal_id'] = run['terminal_id']
+        if machine_id_of(run):
+            form_data['machine_id'] = machine_id_of(run)
         request = Request(
             {
                 'type': 'http',
@@ -404,7 +416,7 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
                 'path': '/api/v1/timers/internal',
                 'query_string': b'',
                 'headers': Headers({}).raw,
-                'client': ('127.0.0.1', 0),
+                'client': ('', 0),
                 'server': ('127.0.0.1', 80),
                 'scheme': 'http',
                 'app': app,
@@ -412,11 +424,25 @@ async def execute_due_timer(app, timer_id: str, claim_id: str | None = None) -> 
         )
         request.state.token = None
         request.state.enable_api_keys = False
+        request.state.chat_context = chat_context
         try:
             await app.state.CHAT_COMPLETION_HANDLER(request, form_data, user=user)
         except Exception as exc:
             log.exception(f'Timer {timer_id} completion failed')
-            await _set_timer_state(timer_id, 'error', timer_error=str(exc)[:500])
+            error_detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            await _set_timer_state(timer_id, 'error', timer_error=error_detail[:500])
+            await Chats.upsert_message_to_chat_by_id_and_message_id(
+                parent_chat_id, assistant_message_id, {'error': {'content': error_detail}, 'done': True}
+            )
+            await sio.emit(
+                'events',
+                {
+                    'chat_id': parent_chat_id,
+                    'message_id': assistant_message_id,
+                    'data': {'type': 'chat:message:error', 'data': {'error': {'content': error_detail}, 'done': True}},
+                },
+                room=f'user:{timer.user_id}',
+            )
 
 
 async def _set_timer_state(timer_id: str, status: str, **fields) -> None:

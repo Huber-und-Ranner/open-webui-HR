@@ -101,6 +101,9 @@
 
 	let page = 1;
 
+	const sortState = (key, orderBy, direction) =>
+		orderBy === key ? (direction === 'asc' ? 'ascending' : 'descending') : 'none';
+
 	const setSortKey = (key: string) => {
 		if (orderBy === key) {
 			direction = direction === 'asc' ? 'desc' : 'asc';
@@ -118,7 +121,7 @@
 		if (role === 'user') {
 			return 'text-[#4f7a5a] dark:text-[#8db395]';
 		}
-		return 'text-gray-500 dark:text-gray-400';
+		return 'text-base-500 dark:text-base-400';
 	};
 
 	const getUserList = async () => {
@@ -293,8 +296,8 @@
 			on:change={handleFileChange}
 		/>
 
-		<div class="flex flex-1 h-fit items-center gap-2">
-			<div class="flex min-w-0 flex-1 items-center">
+		<div class="flex flex-1 flex-wrap h-fit items-center gap-2">
+			<div class="flex min-w-0 flex-1 basis-full items-center sm:basis-0">
 				<div class=" self-center mr-3">
 					<Search />
 				</div>
@@ -308,7 +311,7 @@
 
 			<Dropdown bind:show={showImportMenu} align="end" sideOffset={6}>
 				<button
-					class="ml-1 flex shrink-0 items-center gap-0.5 rounded-lg px-1 py-0.5 text-xs font-normal text-gray-500 transition hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-gray-400 dark:hover:text-gray-200"
+					class="ml-1 flex shrink-0 items-center gap-0.5 rounded-lg px-1 py-0.5 text-xs font-normal text-base-500 transition hover:text-base-700 disabled:cursor-not-allowed disabled:opacity-60 dark:text-base-400 dark:hover:text-base-200"
 					type="button"
 					disabled={importing || !groupId}
 					aria-label={$i18n.t('Import CSV')}
@@ -345,12 +348,14 @@
 							<span class="self-center truncate">{$i18n.t('Download CSV Template')}</span>
 						</button>
 
-						<div class="px-2 py-0.5 text-[0.625rem] leading-3 text-gray-400 dark:text-gray-500">
+						<div class="px-2 py-0.5 text-[0.625rem] leading-3 text-base-400 dark:text-base-500">
 							{$i18n.t('CSV: Name,Email')}
 						</div>
 					</DropdownMenu>
 				</div>
 			</Dropdown>
+
+			<slot name="filter" />
 		</div>
 	</div>
 
@@ -362,16 +367,20 @@
 		{#if users.length > 0}
 			<div class="scrollbar-hidden relative whitespace-nowrap overflow-x-auto max-w-full">
 				<table
-					class="w-full text-sm text-left text-gray-500 dark:text-gray-400 table-auto max-w-full"
+					class="w-full text-sm text-left text-base-500 dark:text-base-400 table-auto max-w-full"
 				>
-					<thead class="text-xs text-gray-800 uppercase bg-transparent dark:text-gray-200">
-						<tr class=" border-b-[1.5px] border-gray-50/50 dark:border-gray-800/10">
+					<thead class="text-xs text-base-800 uppercase bg-transparent dark:text-base-200">
+						<tr class=" border-b-[1.5px] border-base-50/50 dark:border-base-800/10">
 							<th
 								scope="col"
-								class="px-2.5 py-1.5 cursor-pointer text-left w-8"
-								on:click={() => setSortKey(`group_id:${groupId}`)}
+								class="text-left w-8"
+								aria-sort={sortState(`group_id:${groupId}`, orderBy, direction)}
 							>
-								<div class="flex gap-1.5 items-center">
+								<button
+									type="button"
+									class="flex w-full gap-1.5 items-center px-2.5 py-1.5 uppercase"
+									on:click={() => setSortKey(`group_id:${groupId}`)}
+								>
 									{$i18n.t('MBR')}
 
 									{#if orderBy === `group_id:${groupId}`}
@@ -387,15 +396,15 @@
 											<ChevronUp className="size-2" />
 										</span>
 									{/if}
-								</div>
+								</button>
 							</th>
 
-							<th
-								scope="col"
-								class="px-2.5 py-1.5 cursor-pointer select-none"
-								on:click={() => setSortKey('name')}
-							>
-								<div class="flex gap-1.5 items-center">
+							<th scope="col" class="select-none" aria-sort={sortState('name', orderBy, direction)}>
+								<button
+									type="button"
+									class="flex w-full gap-1.5 items-center px-2.5 py-1.5 uppercase"
+									on:click={() => setSortKey('name')}
+								>
 									{$i18n.t('Name')}
 
 									{#if orderBy === 'name'}
@@ -411,14 +420,14 @@
 											<ChevronUp className="size-2" />
 										</span>
 									{/if}
-								</div>
+								</button>
 							</th>
-							<th
-								scope="col"
-								class="px-2.5 py-1.5 cursor-pointer select-none"
-								on:click={() => setSortKey('role')}
-							>
-								<div class="flex gap-1.5 items-center">
+							<th scope="col" class="select-none" aria-sort={sortState('role', orderBy, direction)}>
+								<button
+									type="button"
+									class="flex w-full gap-1.5 items-center px-2.5 py-1.5 uppercase"
+									on:click={() => setSortKey('role')}
+								>
 									{$i18n.t('Role')}
 
 									{#if orderBy === 'role'}
@@ -434,15 +443,19 @@
 											<ChevronUp className="size-2" />
 										</span>
 									{/if}
-								</div>
+								</button>
 							</th>
 
 							<th
 								scope="col"
-								class="px-2.5 py-1.5 cursor-pointer select-none"
-								on:click={() => setSortKey('last_active_at')}
+								class="select-none"
+								aria-sort={sortState('last_active_at', orderBy, direction)}
 							>
-								<div class="flex gap-1.5 items-center">
+								<button
+									type="button"
+									class="flex w-full gap-1.5 items-center px-2.5 py-1.5 uppercase"
+									on:click={() => setSortKey('last_active_at')}
+								>
 									{$i18n.t('Last Active')}
 
 									{#if orderBy === 'last_active_at'}
@@ -458,13 +471,13 @@
 											<ChevronUp className="size-2" />
 										</span>
 									{/if}
-								</div>
+								</button>
 							</th>
 						</tr>
 					</thead>
 					<tbody class="">
 						{#each users as user, userIdx (user?.id ?? userIdx)}
-							<tr class="dark:border-gray-850 text-xs">
+							<tr class="dark:border-base-850 text-xs">
 								<td class=" px-3 py-1 w-8">
 									<div class="flex w-full justify-center">
 										<Checkbox
@@ -476,7 +489,7 @@
 										/>
 									</div>
 								</td>
-								<td class="px-3 py-1 font-normal text-gray-900 dark:text-white max-w-48">
+								<td class="px-3 py-1 font-normal text-base-900 dark:text-base-0 max-w-48">
 									<Tooltip content={user.email} placement="top-start">
 										<div class="flex items-center gap-2">
 											<img
@@ -496,7 +509,16 @@
 								</td>
 
 								<td class=" px-3 py-1">
-									{dayjs(user.last_active_at * 1000).fromNow()}
+									<Tooltip
+										content={new Date(user.last_active_at * 1000).toLocaleString($i18n.language, {
+											dateStyle: 'medium',
+											timeStyle: 'long'
+										})}
+									>
+										{dayjs(user.last_active_at * 1000)
+											.locale($i18n.language)
+											.fromNow()}
+									</Tooltip>
 								</td>
 							</tr>
 						{/each}
@@ -504,7 +526,7 @@
 				</table>
 			</div>
 		{:else}
-			<div class="text-gray-500 text-xs text-center py-2 px-10">
+			<div class="text-base-500 text-xs text-center py-2 px-10">
 				{$i18n.t('No users were found.')}
 			</div>
 		{/if}
